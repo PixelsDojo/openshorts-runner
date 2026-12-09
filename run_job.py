@@ -74,13 +74,13 @@ try:
         fn = os.path.basename(rel)
         src = os.path.join(jobdir, fn)
         if fn and os.path.exists(src):
-            shutil.copy(src, os.path.join(OUT, f"clip{i+1}_{fn}"))
-            copied.append(f"clip{i+1}_{fn}")
+            shutil.copy(src, os.path.join(OUT, f"clip{i+1}.mp4"))
+            copied.append(f"clip{i+1}.mp4")
         else:
             copied.append(None)
     summary = {"source_url": URL, "note": NOTE, "requested_clips": N, "seconds": round(time.time() - t0),
-               "clips": [{"file": copied[i], "title": c.get("video_title_for_youtube_short") or c.get("title"),
-                          "start": c.get("start"), "end": c.get("end"), "score": c.get("virality_score") or c.get("score"),
+               "clips": [{"file": copied[i], "title": c.get("video_title_for_youtube_short"),
+                          "start": c.get("start"), "end": c.get("end"), "score": c.get("predicted_score"),
                           "raw": {k: v for k, v in c.items() if k not in ("video_url",)}}
                          for i, c in enumerate(clips)]}
     json.dump(summary, open(os.path.join(OUT, "clips.json"), "w"), indent=2, default=str)
