@@ -4,3 +4,4 @@ artifacts/
 server.log
 __pycache__/
 .env
+src_in/

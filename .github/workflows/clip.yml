@@ -5,10 +5,13 @@ on:
       video_url: {description: "Video URL", required: true}
       num_clips: {description: "Number of clips", default: "3"}
       note: {description: "Optional note", required: false, default: ""}
+      source_tag: {description: "Release tag holding a pre-downloaded video (set by clip.sh)", required: false, default: ""}
 jobs:
   clip:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
     env:
       LLM_BASE_URL: https://api.groq.com/openai/v1
       LLM_MODEL: openai/gpt-oss-120b
@@ -51,6 +54,14 @@ jobs:
             ~/.cache/torch
             yolov8n.pt
           key: models-whisper-base-v1
+      - name: Fetch pre-downloaded video
+        if: inputs.source_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p src_in
+          gh release download "${{ inputs.source_tag }}" -R "$GITHUB_REPOSITORY" -D src_in
+          echo "SOURCE_FILE=$(ls src_in/* | head -1)" >> "$GITHUB_ENV"
       - name: Clip
         run: |
           export PATH="$PWD/bin:$PATH"

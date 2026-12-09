@@ -34,8 +34,20 @@ try:
     else:
         sys.exit("server did not start")
     t0 = time.time()
-    st, p = req("POST", "/api/process", {"url": URL, "acknowledged": True, "target_clips": N,
-                                         "output_format": "vertical", "force_low_quality": True})
+    body = {"acknowledged": True, "target_clips": N, "output_format": "vertical", "force_low_quality": True}
+    src = os.environ.get("SOURCE_FILE")
+    if src:
+        st, up = req("POST", "/api/uploads", {"filename": os.path.basename(src)})
+        if st >= 400:
+            sys.exit(f"upload slot failed {st}: {up}")
+        with open(src, "rb") as fh:
+            ur = urllib.request.Request(BASE + "/api/uploads/" + up["upload_id"], data=fh, method="PUT",
+                                        headers={"Content-Length": str(os.path.getsize(src))})
+            urllib.request.urlopen(ur, timeout=600).read()
+        body["upload_id"] = up["upload_id"]
+    else:
+        body["url"] = URL
+    st, p = req("POST", "/api/process", body)
     if st >= 400:
         sys.exit(f"submit failed {st}: {p}")
     job = p["job_id"]
