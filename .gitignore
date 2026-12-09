@@ -1,0 +1,6 @@
+output/
+uploads/
+artifacts/
+server.log
+__pycache__/
+.env
