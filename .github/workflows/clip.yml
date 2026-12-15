@@ -48,7 +48,7 @@ jobs:
       - name: ffmpeg + fonts
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends ffmpeg fontconfig fonts-liberation fonts-noto-core libgl1
+          sudo apt-get install -y -qq --no-install-recommends ffmpeg fontconfig fonts-liberation fonts-noto-core libgl1 tesseract-ocr
           sudo mkdir -p /usr/local/share/fonts/openshorts
           sudo cp fonts/*.ttf /usr/local/share/fonts/openshorts/
           sudo cp fonts/openshorts-fontmap.conf /etc/fonts/conf.d/60-openshorts.conf

@@ -175,14 +175,89 @@ Reply with JSON only: {"captioned_frames": <number>, "total": <number of frames>
 """
 
 
+def _ocr_caption_frames(video_path, n=12):
+    """Frames (out of n sampled) where OCR reads >= 2 confident UPPERCASE words
+    in the middle band of the picture. None when tesseract is unavailable."""
+    import re
+    import shutil
+    import subprocess
+    import tempfile
+    if not shutil.which("tesseract"):
+        return None
+    try:
+        dur = float(subprocess.run(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", video_path],
+            capture_output=True, text=True, timeout=60).stdout.strip())
+    except Exception:
+        return None
+    if not dur > 0:
+        return None
+    hits = 0
+    with tempfile.TemporaryDirectory() as td:
+        full, band = os.path.join(td, "f.png"), os.path.join(td, "b.png")
+        for i in range(n):
+            t = (i + 0.5) * dur / n
+            r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", video_path,
+                                "-frames:v", "1", "-vf", "scale=1080:-1", full],
+                               capture_output=True, timeout=60)
+            if r.returncode != 0 or not os.path.exists(full):
+                continue
+            try:
+                from PIL import Image
+                im = Image.open(full)
+                w, h = im.size
+                im.crop((0, int(h * 0.3), w, int(h * 0.85))).save(band)
+            except Exception:
+                band = full
+            out = subprocess.run(["tesseract", band, "-", "--psm", "11", "tsv"],
+                                 capture_output=True, text=True, timeout=60).stdout
+            words = []
+            for line in out.splitlines()[1:]:
+                p = line.split("\t")
+                if len(p) < 12:
+                    continue
+                try:
+                    conf = float(p[10])
+                except ValueError:
+                    continue
+                txt = p[11].strip()
+                if conf >= 80 and len(re.sub(r"[^A-Za-z]", "", txt)) >= 3 and txt.upper() == txt:
+                    words.append(txt)
+            if len(words) >= 2:
+                hits += 1
+            if os.path.exists(full):
+                os.remove(full)
+    return hits, n
+
+
 def already_captioned(video_path, frames=None):
     """True when a vertical (pass-through) source already has burned-in captions.
 
+    Uses local OCR (tesseract) on 12 sampled frames: burned-in captions are
+    read as confident uppercase words in several frames. Falls back to the
+    vision check only when tesseract is not installed.
     Never raises; any failure means False (captions burn as before).
     Off with SUBTITLE_BAND_CHECK=0.
     """
     if not ENABLED:
         return False
+    try:
+        res = _ocr_caption_frames(video_path)
+        if res is not None:
+            hits, n = res
+            found = hits >= max(3, n // 4)
+            print(f"   💬 Vertical source already captioned (OCR): {'yes' if found else 'no'} "
+                  f"({hits}/{n} frames with caption text) — "
+                  f"{'skipping our caption burn' if found else 'captions as usual'}.")
+            return found
+        print("   ⚠️ tesseract not installed — falling back to the vision check.")
+        return _already_captioned_vision(video_path, frames)
+    except Exception as e:
+        print(f"   ⚠️ Already-captioned check failed ({e}) — captions as usual.")
+        return False
+
+
+def _already_captioned_vision(video_path, frames=None):
     try:
         import llm_backend
         if not llm_backend.vision_active():
@@ -192,14 +267,14 @@ def already_captioned(video_path, frames=None):
         if not frames:
             return False
         # At most 3 frames: the Groq vision fallback accepts only 3 images.
-        idx = sorted({0, len(frames) // 2, len(frames) - 1})
+        idx = sorted({len(frames) // 4, len(frames) // 2, (3 * len(frames)) // 4})
         picks = [frames[i] for i in idx]
         answer = llm_backend.generate_vision_json(PRESENCE_PROMPT, picks) or {}
         n = int(answer.get("captioned_frames") or 0)
-        found = n * 2 > len(picks)
+        found = n * 2 >= len(picks)
         print(f"   💬 Vertical source already captioned: {'yes' if found else 'no'} "
               f"({n}/{len(picks)} frames) — {'skipping our caption burn' if found else 'captions as usual'}.")
         return found
     except Exception as e:
-        print(f"   ⚠️ Already-captioned check failed ({e}) — captions as usual.")
+        print(f"   ⚠️ Already-captioned vision check failed ({e}) — captions as usual.")
         return False
