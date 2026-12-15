@@ -2102,6 +2102,10 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
     """
     if os.environ.get("AUTO_CAPTIONS", "1").strip() == "0":
         return None
+    if os.environ.get("OPENSHORTS_SOURCE_ALREADY_CAPTIONED") == "1":
+        if not plan_only:
+            print("   💬 Source already has burned-in captions — not burning a second layer.")
+        return None
     if not transcript or not transcript.get('segments'):
         return None  # silent video: nothing to caption
     try:
@@ -3911,6 +3915,10 @@ if __name__ == '__main__':
             from reframe_v2 import source_already_fits
             if not (_w and _h and source_already_fits(_w, _h, ASPECT_RATIO)):
                 return burned_subtitles.detect(input_video, frames=frames)
+            # Vertical pass-through source: can't crop its captions off, so if
+            # it already has them, skip our burn (one caption layer only).
+            os.environ[burned_subtitles.ALREADY_CAPTIONED_ENV] = (
+                "1" if burned_subtitles.already_captioned(input_video, frames=frames) else "0")
         except Exception as e:
             print(f"⚠️ Burned-in subtitle check skipped ({e}).")
         return None

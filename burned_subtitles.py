@@ -155,3 +155,51 @@ def detect(video_path, frames=None):
         print(f"   💬 Source has burned-in subtitles ({seen}/{len(per_frame)} frames) — "
               f"trimming below {band:.0%} so only our captions show.")
     return band
+
+
+# Vertical sources that are passed through untouched (never cropped) can still
+# arrive with captions already burned in, e.g. campaign assets. Cropping them
+# would cut the picture, so instead we detect them and skip our caption burn,
+# keeping exactly one caption layer (15-dec-2026).
+ALREADY_CAPTIONED_ENV = "OPENSHORTS_SOURCE_ALREADY_CAPTIONED"
+
+PRESENCE_PROMPT = """
+These images are frames sampled from the same short video, in order.
+
+Count how many frames show burned-in CAPTIONS: text added in editing that
+transcribes what a speaker is saying (often white or yellow words, centred,
+changing as the speech goes on). Do NOT count logos, watermarks, titles,
+game or on-screen graphics, or text that is part of the scene.
+
+Reply with JSON only: {"captioned_frames": <number>, "total": <number of frames>}
+"""
+
+
+def already_captioned(video_path, frames=None):
+    """True when a vertical (pass-through) source already has burned-in captions.
+
+    Never raises; any failure means False (captions burn as before).
+    Off with SUBTITLE_BAND_CHECK=0.
+    """
+    if not ENABLED:
+        return False
+    try:
+        import llm_backend
+        if not llm_backend.vision_active():
+            return False
+        import layout_picker
+        frames = list(frames if frames is not None else layout_picker.sample_frames(video_path))
+        if not frames:
+            return False
+        # At most 3 frames: the Groq vision fallback accepts only 3 images.
+        idx = sorted({0, len(frames) // 2, len(frames) - 1})
+        picks = [frames[i] for i in idx]
+        answer = llm_backend.generate_vision_json(PRESENCE_PROMPT, picks) or {}
+        n = int(answer.get("captioned_frames") or 0)
+        found = n * 2 > len(picks)
+        print(f"   💬 Vertical source already captioned: {'yes' if found else 'no'} "
+              f"({n}/{len(picks)} frames) — {'skipping our caption burn' if found else 'captions as usual'}.")
+        return found
+    except Exception as e:
+        print(f"   ⚠️ Already-captioned check failed ({e}) — captions as usual.")
+        return False
