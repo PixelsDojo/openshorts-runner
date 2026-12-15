@@ -3407,6 +3407,104 @@ def _visual_pass(client, model_name, video_path, duration, language,
                 pass
 
 
+def _chain_visual_pass(proxy, duration, language, min_clips, max_clips, min_secs, max_secs, hint=""):
+    """Silent-video pass on NVIDIA/Groq vision: sampled frames with timestamps
+    instead of a video upload. Returns ``(shorts, cost)``."""
+    n = max(4, int(os.environ.get("VISION_CHAIN_FRAMES", "24") or 24))
+    step = max(float(duration) / n, 1.0)
+    times = [round(i * step, 2) for i in range(n) if i * step < float(duration)] or [0.0]
+    import cv2
+    keep = []
+    cap = cv2.VideoCapture(proxy)
+    try:
+        for t in times:
+            cap.set(cv2.CAP_PROP_POS_MSEC, float(t) * 1000.0)
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            h, w = frame.shape[:2]
+            frame = cv2.resize(frame, (512, max(2, int(h * 512 / w))), interpolation=cv2.INTER_AREA)
+            ok, buf = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            if ok:
+                keep.append((t, buf.tobytes()))
+    finally:
+        cap.release()
+    if not keep:
+        print("⚠️ No readable frames for the vision pass.")
+        return None, None
+    prompt = gemini_worker.VISUAL_PROMPT_TEMPLATE.format(
+        video_duration=duration, language=language,
+        min_clips=min_clips, max_clips=max_clips,
+        min_secs=min_secs, max_secs=max_secs) + (hint or "")
+    prompt += ("\n\nYou are shown " + str(len(keep)) + " still frames sampled from the video, "
+               "each preceded by its timestamp in seconds.")
+    parsed, cost = llm_backend._chain_json(prompt, gemini_worker.VisualResponse,
+                                           images=[f for _, f in keep],
+                                           labels=[f"Frame at {t:.1f} s:" for t, _ in keep])
+    clean = []
+    for s in (parsed or {}).get("shorts") or []:
+        s["start"] = max(0.0, float(s.get("start", 0)))
+        s["end"] = min(float(duration), float(s.get("end", 0)))
+        if s["end"] - s["start"] >= 1.0:
+            clean.append(s)
+    return clean, cost
+
+
+def _get_visual_clips_chain(video_path, video_duration, language="en", viewer_clips=None):
+    """get_visual_clips on the NVIDIA -> Groq vision chain (same segments,
+    proxies and merging as the Gemini path)."""
+    def _env_int(name, default):
+        try:
+            return max(1, int(os.environ.get(name, "")))
+        except ValueError:
+            return default
+    v_min_clips = _env_int("CLIP_TARGET_MIN", 3)
+    v_max_clips = max(v_min_clips, _env_int("CLIP_TARGET_MAX", 15))
+    v_min_secs, v_max_secs = clip_duration_bounds()
+    segments = vision_segments(video_duration, VISION_SEGMENT_SECONDS, VISION_MAX_SEGMENTS)
+    covered = sum(end - start for start, end in segments)
+    per_min, per_max, v_min_clips, v_max_clips = vision_targets(
+        covered, len(segments), v_min_clips, v_max_clips)
+    model_name = "nvidia/groq vision"
+    print(f"🎥  Model: {model_name} | {len(segments)} stretch(es)")
+    clean, costs = [], []
+    tmp_dir = os.path.join(os.path.dirname(os.path.abspath(video_path)),
+                           f".vision_{uuid.uuid4().hex[:8]}")
+    os.makedirs(tmp_dir, exist_ok=True)
+    try:
+        for i, (s0, s1) in enumerate(segments):
+            proxy = os.path.join(tmp_dir, f"part{i}.mp4")
+            try:
+                _vision_proxy(video_path, s0, s1, proxy)
+                shorts, cost = _chain_visual_pass(
+                    proxy, round(s1 - s0, 3), language, per_min, per_max,
+                    v_min_secs, v_max_secs, hint=_viewer_hint(viewer_clips, s0, s1 - s0))
+            except Exception as e:
+                print(f"⚠️ Vision stretch {i + 1}/{len(segments)} failed: {e}")
+                continue
+            finally:
+                if os.path.exists(proxy):
+                    os.remove(proxy)
+            costs.append(cost)
+            for sh in shorts or []:
+                sh["start"] = round(sh["start"] + s0, 3)
+                sh["end"] = round(min(float(video_duration), sh["end"] + s0), 3)
+                clean.append(sh)
+            print(f"   stretch {i + 1}/{len(segments)}: {len(shorts or [])} pick(s)")
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    clean.sort(key=lambda c: c["start"])
+    clean = trim_to_best(dedupe_overlapping(clean), v_max_clips)
+    if not clean:
+        print("⚠️ Vision pass returned no usable clips.")
+        return None
+    result = {"shorts": clean}
+    cost = _sum_costs(costs, model_name)
+    if cost:
+        result["cost_analysis"] = cost
+    return result
+
+
 def get_visual_clips(video_path, video_duration, language="en", viewer_clips=None):
     """Clip a SILENT video by vision: Gemini watches the footage and picks the
     most engaging visual moments (no transcript). Returns the same
@@ -3419,8 +3517,11 @@ def get_visual_clips(video_path, video_duration, language="en", viewer_clips=Non
     stretch (``vision_segments``), and the picks are merged, de-overlapped
     and cut to the best ``CLIP_TARGET_MAX`` by score: a silent multi-hour
     console capture used to fail at the model."""
-    print("🎥  Silent video — analyzing with Gemini vision (no transcript)...")
+    print("🎥  Silent video — analyzing with vision (no transcript)...")
     api_key = os.getenv("GEMINI_API_KEY")
+    if llm_backend.vision_active():
+        # NVIDIA vision, Groq vision as fallback (15-dec-2026).
+        return _get_visual_clips_chain(video_path, video_duration, language, viewer_clips)
     if not api_key:
         if llm_backend.active():
             print("❌ This video has no usable speech, so it has to be clipped by "

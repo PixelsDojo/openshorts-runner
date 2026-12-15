@@ -102,12 +102,12 @@ def detect(video_path, frames=None):
     if not ENABLED:
         return None
     api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
+    import llm_backend
+    use_chain = llm_backend.vision_active()
+    if not api_key and not use_chain:
         return None
     model_name = os.environ.get("GEMINI_MODEL") or 'gemini-3.1-flash-lite'
     try:
-        from google import genai
-        from google.genai import types as genai_types
         from pydantic import BaseModel
 
         import gemini_worker
@@ -123,18 +123,24 @@ def detect(video_path, frames=None):
         frames = frames if frames is not None else layout_picker.sample_frames(video_path)
         if not frames:
             return None
-        client = genai.Client(api_key=api_key)
-        parts = [genai_types.Part.from_bytes(data=b, mime_type="image/jpeg")
-                 for b in frames]
-        response = client.models.generate_content(
-            model=model_name,
-            contents=parts + [PROMPT],
-            config=genai_types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=SubtitleAnswer,
-            ))
-        gemini_worker.raise_if_blocked(response)
-        answer = json.loads(response.text) or {}
+        if use_chain:
+            # NVIDIA vision, Groq vision as fallback (15-dec-2026).
+            answer = llm_backend.generate_vision_json(PROMPT, frames, SubtitleAnswer) or {}
+        else:
+            from google import genai
+            from google.genai import types as genai_types
+            client = genai.Client(api_key=api_key)
+            parts = [genai_types.Part.from_bytes(data=b, mime_type="image/jpeg")
+                     for b in frames]
+            response = client.models.generate_content(
+                model=model_name,
+                contents=parts + [PROMPT],
+                config=genai_types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    response_schema=SubtitleAnswer,
+                ))
+            gemini_worker.raise_if_blocked(response)
+            answer = json.loads(response.text) or {}
     except Exception as e:
         print(f"   ⚠️ Burned-in subtitle check failed ({e}) — captions as usual.")
         return None

@@ -146,7 +146,9 @@ def reground(clip_path, clip, transcript, start, end) -> Optional[dict]:
     in place from the clip's frames. Returns what changed (also stored under
     ``clip['hook_grounding']``), or None when skipped or failed."""
     api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key:
+    import llm_backend
+    use_chain = llm_backend.vision_active()
+    if not api_key and not use_chain:
         print("   🪝 Hook grounding skipped: needs a Gemini key (frames), "
               "keeping the transcript hook.")
         return None
@@ -163,7 +165,12 @@ def reground(clip_path, clip, transcript, start, end) -> Optional[dict]:
             current_hook=clip.get("viral_hook_text") or "",
             current_title=clip.get("video_title_for_youtube_short") or "",
             transcript=clip_words(transcript, start, end)[:4000] or "(no speech)")
-        answer = _ask_gemini(frames, prompt, api_key)
+        if use_chain:
+            # NVIDIA vision, Groq vision as fallback (15-dec-2026).
+            answer = llm_backend.generate_vision_json(
+                prompt, frames, gemini_worker.GroundedHook) or {}
+        else:
+            answer = _ask_gemini(frames, prompt, api_key)
         hook = str(answer.get("viral_hook_text") or "").strip()
         title = str(answer.get("video_title_for_youtube_short") or "").strip()
         if not hook:
