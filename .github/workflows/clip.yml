@@ -77,7 +77,15 @@ jobs:
         run: |
           mkdir -p src_in
           gh release download "${{ inputs.source_tag }}" -R "$GITHUB_REPOSITORY" -D src_in
-          echo "SOURCE_FILE=$(ls src_in/* | head -1)" >> "$GITHUB_ENV"
+          n=$(ls src_in | wc -l)
+          if [ "$n" -ge 2 ]; then
+            # Separate video + audio (phone yt-dlp without ffmpeg): merge them here.
+            v=$(ls -S src_in/* | head -1); a=$(ls -S src_in/* | sed -n 2p)
+            ffmpeg -y -loglevel error -i "$v" -i "$a" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest src_in/merged.mp4
+            echo "SOURCE_FILE=src_in/merged.mp4" >> "$GITHUB_ENV"
+          else
+            echo "SOURCE_FILE=$(ls src_in/* | head -1)" >> "$GITHUB_ENV"
+          fi
       - name: Clip
         run: |
           export PATH="$PWD/bin:$PATH"
