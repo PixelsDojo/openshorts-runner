@@ -356,7 +356,20 @@ CAPTION_PRESETS = {
 
 # Characters per line at font size 44, per font (Anton is condensed,
 # Montserrat wide). Mirrors lineBudget in SubtitleModal.jsx.
-_LINE_CHARS = {"Anton": 16, "Montserrat ExtraBold": 9, "Impact": 16}
+_LINE_CHARS = {"Anton": 16, "Montserrat ExtraBold": 9, "Impact": 16, "Fredoka SemiBold": 11}
+
+# Toy content look (workflow input style=toy): rounded Fredoka, bright pink
+# active word, thicker bright outline. Merged over AUTO_CAPTION_STYLE.
+TOY_CAPTION_STYLE = {
+    "font_name": "Fredoka SemiBold",
+    "font_size": 42,
+    "font_color": "#FFFFFF",
+    "highlight_color": "#FF4FA3",
+    "border_color": "#D6336C",
+    "border_width": 4,
+    "uppercase": False,
+    "max_chars": 16,
+}
 
 
 def line_budget(font_name, font_size):
@@ -373,7 +386,8 @@ def line_budget(font_name, font_size):
 # with); any other font keeps the budget and libass's own wrapping.
 _FONT_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fonts")
 _FONT_FILES = {"Anton": "Anton-Regular.ttf", "Impact": "Anton-Regular.ttf",
-               "Montserrat ExtraBold": "Montserrat-ExtraBold.ttf"}
+               "Montserrat ExtraBold": "Montserrat-ExtraBold.ttf",
+               "Fredoka SemiBold": "Fredoka-SemiBold.ttf"}
 # PlayResX that libass derives for a 9:16 frame from PlayResY 288, minus the
 # style's MarginL + MarginR (10 each).
 _LINE_UNITS = 288 * 9 / 16 - 20

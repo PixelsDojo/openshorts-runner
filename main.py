@@ -2113,6 +2113,10 @@ def auto_caption_clip(clip_path, transcript, clip_start, clip_end, split_ranges=
         # ``style``: a CAPTION_PRESETS entry to burn instead of the default
         # look (pro mode's captions); what it does not name stays the default.
         style = {**_subs.AUTO_CAPTION_STYLE, **(style or {})}
+        # Workflow input style=toy (env OPENSHORTS_STYLE): cute rounded font
+        # and bright colours for toy content. Default look unchanged.
+        if not style and os.environ.get("OPENSHORTS_STYLE", "").strip().lower() == "toy":
+            style = {**style, **_subs.TOY_CAPTION_STYLE}
         output_dir = os.path.dirname(clip_path)
         stem = os.path.basename(clip_path)
         generation_id = int(time.time())
