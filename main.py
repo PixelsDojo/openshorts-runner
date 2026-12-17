@@ -2363,6 +2363,14 @@ def render_clip(input_video, final_output_video, output_format="auto",
     source's own burned-in subtitles off the bottom first, so our captions are
     the only text layer. Every render from the source passes it: the job, the
     recut and the editor's re-render."""
+    # Workflow input layout=blur (env OPENSHORTS_LAYOUT): every scene uses the
+    # blurred-background layout with the landscape picture kept WHOLE at full
+    # width, centred over a blurred copy of itself (the WIDE rendering of the
+    # GENERAL backdrop). Default 'auto' leaves framing unchanged.
+    if (force_strategy is None and not crop_overrides
+            and os.environ.get("OPENSHORTS_LAYOUT", "").strip().lower() == "blur"):
+        force_strategy = 'WIDE'
+        print("   🌫️ layout=blur: every scene -> blurred background, full width")
     trimmed = trim_subtitle_band(input_video, subtitle_band)
     try:
         return _render_clip(trimmed, final_output_video, output_format,

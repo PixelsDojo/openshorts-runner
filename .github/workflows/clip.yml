@@ -7,6 +7,7 @@ on:
       note: {description: "Optional note", required: false, default: ""}
       source_tag: {description: "Release tag holding a pre-downloaded video (set by clip.sh)", required: false, default: ""}
       style: {description: "Caption style: default, or toy (cute rounded font)", required: false, default: "default"}
+      layout: {description: "Framing: auto (default), or blur (landscape kept whole over a blurred background)", required: false, default: "auto"}
 jobs:
   clip:
     runs-on: ubuntu-latest
@@ -40,6 +41,7 @@ jobs:
       NUM_CLIPS: ${{ inputs.num_clips }}
       NOTE: ${{ inputs.note }}
       OPENSHORTS_STYLE: ${{ inputs.style || 'default' }}
+      OPENSHORTS_LAYOUT: ${{ inputs.layout || 'auto' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
