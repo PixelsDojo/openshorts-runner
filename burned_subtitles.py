@@ -175,10 +175,79 @@ Reply with JSON only: {"captioned_frames": <number>, "total": <number of frames>
 """
 
 
-def _ocr_caption_frames(video_path, n=12):
-    """Frames (out of n sampled) where OCR reads >= 2 confident UPPERCASE words
-    in the middle band of the picture. None when tesseract is unavailable."""
+# Middle and bottom bands (fractions of the height) where captions sit.
+OCR_BANDS = ((0.28, 0.70), (0.55, 0.98))
+OCR_MIN_CONF = 55
+# Captions count as present from this share of sampled frames (at least 3
+# frames). Kept low on purpose: a missed source caption means two stacked
+# caption layers, while a false alarm only means our captions are left off.
+OCR_MIN_SHARE = 0.15
+
+
+def _ocr_words(image_path, psm):
+    """Confident word boxes read by tesseract: dicts with text, x, y, w, h."""
     import re
+    import subprocess
+    out = subprocess.run(["tesseract", image_path, "-", "--psm", str(psm), "tsv"],
+                         capture_output=True, text=True, timeout=60).stdout
+    words = []
+    for line in out.splitlines()[1:]:
+        p = line.split("	")
+        if len(p) < 12:
+            continue
+        try:
+            conf = float(p[10])
+        except ValueError:
+            continue
+        txt = p[11].strip()
+        letters = re.sub(r"[^A-Za-z]", "", txt)
+        # Any case: campaign captions are often sentence case ("what's his
+        # name"), which the old UPPERCASE-only rule missed (17-dec-2026).
+        if (conf >= OCR_MIN_CONF and len(letters) >= 2
+                and len(letters) >= 0.6 * len(txt)):
+            words.append({"t": txt, "x": int(p[6]), "y": int(p[7]),
+                          "w": int(p[8]), "h": int(p[9])})
+    return words
+
+
+def _ocr_lines(words):
+    """Group word boxes into lines (similar vertical centre and height)."""
+    groups = []
+    for w in sorted(words, key=lambda w: w["y"] + w["h"] / 2):
+        cy = w["y"] + w["h"] / 2
+        for g in groups:
+            gy = sum(v["y"] + v["h"] / 2 for v in g) / len(g)
+            gh = sorted(v["h"] for v in g)[len(g) // 2]
+            if abs(cy - gy) < 0.6 * max(gh, w["h"]) and 0.5 <= w["h"] / gh <= 2.0:
+                g.append(w)
+                break
+        else:
+            groups.append([w])
+    return groups
+
+
+def _frame_has_caption_line(full, td, W, H):
+    """True when a sampled frame shows a line of 2+ words of caption size in
+    the middle or bottom band (where burned-in captions sit)."""
+    from PIL import Image
+    im = Image.open(full)
+    band = os.path.join(td, "band.png")
+    for a, b in OCR_BANDS:
+        im.crop((0, int(H * a), W, int(H * b))).save(band)
+        for psm in (11, 6):
+            for g in _ocr_lines(_ocr_words(band, psm)):
+                if len(g) < 2:
+                    continue
+                cy = sum(v["y"] + v["h"] / 2 for v in g) / len(g) + H * a
+                mh = sorted(v["h"] for v in g)[len(g) // 2]
+                if 0.012 * H <= mh <= 0.09 * H and 0.30 <= cy / H <= 0.96:
+                    return True
+    return False
+
+
+def _ocr_caption_frames(video_path, n=None):
+    """(frames with a caption-like line, frames sampled). None when tesseract
+    is unavailable or the video cannot be read."""
     import shutil
     import subprocess
     import tempfile
@@ -192,9 +261,12 @@ def _ocr_caption_frames(video_path, n=12):
         return None
     if not dur > 0:
         return None
+    # About one frame every 0.75 s, 12 to 30 frames (was a fixed 12).
+    n = n or max(12, min(30, int(dur / 0.75)))
     hits = 0
+    done = 0
     with tempfile.TemporaryDirectory() as td:
-        full, band = os.path.join(td, "f.png"), os.path.join(td, "b.png")
+        full = os.path.join(td, "f.png")
         for i in range(n):
             t = (i + 0.5) * dur / n
             r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t:.2f}", "-i", video_path,
@@ -204,37 +276,23 @@ def _ocr_caption_frames(video_path, n=12):
                 continue
             try:
                 from PIL import Image
-                im = Image.open(full)
-                w, h = im.size
-                im.crop((0, int(h * 0.3), w, int(h * 0.85))).save(band)
-            except Exception:
-                band = full
-            out = subprocess.run(["tesseract", band, "-", "--psm", "11", "tsv"],
-                                 capture_output=True, text=True, timeout=60).stdout
-            words = []
-            for line in out.splitlines()[1:]:
-                p = line.split("\t")
-                if len(p) < 12:
-                    continue
-                try:
-                    conf = float(p[10])
-                except ValueError:
-                    continue
-                txt = p[11].strip()
-                if conf >= 80 and len(re.sub(r"[^A-Za-z]", "", txt)) >= 3 and txt.upper() == txt:
-                    words.append(txt)
-            if len(words) >= 2:
-                hits += 1
-            if os.path.exists(full):
-                os.remove(full)
-    return hits, n
+                W, H = Image.open(full).size
+                done += 1
+                if _frame_has_caption_line(full, td, W, H):
+                    hits += 1
+            finally:
+                if os.path.exists(full):
+                    os.remove(full)
+    if not done:
+        return None
+    return hits, done
 
 
 def already_captioned(video_path, frames=None):
     """True when a vertical (pass-through) source already has burned-in captions.
 
-    Uses local OCR (tesseract) on 12 sampled frames: burned-in captions are
-    read as confident uppercase words in several frames. Falls back to the
+    Uses local OCR (tesseract) on 12-30 sampled frames, in the middle and
+    bottom bands: a line of 2+ confident words of caption size, any case. Falls back to the
     vision check only when tesseract is not installed.
     Never raises; any failure means False (captions burn as before).
     Off with SUBTITLE_BAND_CHECK=0.
@@ -245,9 +303,14 @@ def already_captioned(video_path, frames=None):
         res = _ocr_caption_frames(video_path)
         if res is not None:
             hits, n = res
-            found = hits >= max(3, n // 4)
-            print(f"   💬 Vertical source already captioned (OCR): {'yes' if found else 'no'} "
-                  f"({hits}/{n} frames with caption text) — "
+            found = hits >= 3 and hits >= OCR_MIN_SHARE * n
+            # Borderline (a few frames with caption-like text): when in doubt,
+            # do not burn a second layer.
+            doubt = not found and hits >= 2 and hits >= 0.08 * n
+            found = found or doubt
+            print(f"   💬 source captions detected: {'yes' if found else 'no'}, "
+                  f"{hits}/{n} frames with caption text"
+                  f"{' (borderline, treated as yes)' if doubt else ''} — "
                   f"{'skipping our caption burn' if found else 'captions as usual'}.")
             return found
         print("   ⚠️ tesseract not installed — falling back to the vision check.")
