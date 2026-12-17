@@ -12,7 +12,23 @@ from __future__ import annotations
 
 import re
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
+
+_DROPBOX_HOSTS = ("dropbox.com", "www.dropbox.com")
+
+
+def direct_dropbox(url: str) -> str:
+    """yt-dlp's Dropbox extractor returns "No video formats found!" for
+    /scl/fi/ share links, but dl.dropboxusercontent.com serves the file
+    itself, which yt-dlp downloads as a plain file."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return url
+    if parts.hostname in _DROPBOX_HOSTS and parts.path.startswith("/scl/fi/"):
+        return urlunsplit((parts.scheme or "https", "dl.dropboxusercontent.com",
+                           parts.path, parts.query, parts.fragment))
+    return url
 
 _TMPFILES_HOSTS = ("tmpfiles.org", "www.tmpfiles.org")
 _DL_RE = re.compile(r'href="(https://tmpfiles\.org/dl/[^"]+)"')
@@ -55,6 +71,10 @@ def resolve(url: str) -> str:
         if fresh != url:
             print("🔗 tmpfiles.org link refreshed for download")
         return fresh
+    direct = direct_dropbox(url)
+    if direct != url:
+        print("🔗 Dropbox share link switched to direct download host")
+        return direct
     return url
 
 
