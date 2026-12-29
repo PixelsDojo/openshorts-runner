@@ -1,0 +1,32 @@
+# Prebuilt GitHub Actions clip runner: Python, ffmpeg, fonts, CPU torch, Whisper base.
+# Build: docker build -f Dockerfile.clip -t openshorts-clip .
+FROM python:3.11-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    WHISPER_MODEL=base \
+    WHISPER_DEVICE=cpu \
+    WHISPER_COMPUTE=int8
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ffmpeg fontconfig fonts-liberation fonts-noto-core libgl1 tesseract-ocr \
+        ca-certificates curl git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/openshorts
+COPY requirements-cpu.lock /opt/openshorts/requirements-cpu.lock
+COPY fonts /usr/local/share/fonts/openshorts
+COPY fonts/openshorts-fontmap.conf /etc/fonts/conf.d/60-openshorts.conf
+RUN fc-cache -f \
+    && python -m venv /opt/openshorts-venv \
+    && /opt/openshorts-venv/bin/pip install --upgrade pip \
+    && /opt/openshorts-venv/bin/pip install torch==2.11.0 torchvision==0.26.0 --index-url https://download.pytorch.org/whl/cpu \
+    && /opt/openshorts-venv/bin/pip install --no-deps -r /opt/openshorts/requirements-cpu.lock \
+    && /opt/openshorts-venv/bin/pip install -U --pre "yt-dlp[default]" bgutil-ytdlp-pot-provider \
+    && /opt/openshorts-venv/bin/python -c "from faster_whisper import WhisperModel; WhisperModel('base', device='cpu', compute_type='int8')" \
+    && touch /opt/openshorts-ready
+
+ENV PATH="/opt/openshorts-venv/bin:${PATH}"
+WORKDIR /work
+CMD ["python", "run_job.py"]
