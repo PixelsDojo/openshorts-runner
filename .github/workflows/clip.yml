@@ -2,46 +2,131 @@ name: clip
 on:
   workflow_dispatch:
     inputs:
-      video_url: {description: "Video URL", required: true}
+      video_url: {description: "Video URL (YouTube, Google Drive file, or direct mp4)", required: true}
       num_clips: {description: "Number of clips", default: "3"}
       note: {description: "Optional note", required: false, default: ""}
       source_tag: {description: "Release tag holding a pre-downloaded video (set by clip.sh)", required: false, default: ""}
       style: {description: "Caption style: default, or toy (cute rounded font)", required: false, default: "default"}
       layout: {description: "Framing: auto (default), or blur (landscape kept whole over a blurred background)", required: false, default: "auto"}
+      min_length: {description: "Campaign minimum clip length in seconds (example: 12 for Boxabl)", required: false, default: ""}
+      max_length: {description: "Campaign maximum clip length in seconds (example: 20 for Boxabl)", required: false, default: ""}
+      exclude_timestamps: {description: "Moments already used, as start-end seconds (example: 12-18,40-55)", required: false, default: ""}
+      start_time: {description: "Slice start for long sources (seconds or H:MM:SS)", required: false, default: ""}
+      end_time: {description: "Slice end for long sources (seconds or H:MM:SS)", required: false, default: ""}
+      campaign_rules: {description: "Campaign rules, e.g. product in the first 4 seconds; no split-screen", required: false, default: ""}
+      drive_folder_id: {description: "Optional Drive folder id to upload clips and caption packs", required: false, default: ""}
+      short_source_mode: {description: "auto (default), on, or off. Auto treats sources under 45s as one clip.", required: false, default: "auto"}
+
+env:
+  LLM_PROVIDER: nvidia-groq
+  NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+  GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+  NVIDIA_MODEL: nvidia/nemotron-3-ultra-550b-a55b
+  GROQ_MODEL: openai/gpt-oss-120b
+  NVIDIA_VISION_MODEL: nvidia/nemotron-3.5-super-vl-120b-a12b
+  GROQ_VISION_MODEL: qwen/qwen3.8-27b
+  LLM_TIMEOUT: "180"
+  WHISPER_MODEL: base
+  WHISPER_DEVICE: cpu
+  WHISPER_COMPUTE: int8
+  TRANSCRIBE_BACKEND: whisper
+  QUALITY_GATE_MIN_HEIGHT: "0"
+  MIN_SOURCE_SECONDS: "0"
+  FFMPEG_THREADS: "2"
+  VIDEO_URL: ${{ inputs.video_url }}
+  NUM_CLIPS: ${{ inputs.num_clips }}
+  NOTE: ${{ inputs.note }}
+  OPENSHORTS_STYLE: ${{ inputs.style || 'default' }}
+  OPENSHORTS_LAYOUT: ${{ inputs.layout || 'auto' }}
+  MIN_LENGTH: ${{ inputs.min_length }}
+  MAX_LENGTH: ${{ inputs.max_length }}
+  EXCLUDE_TIMESTAMPS: ${{ inputs.exclude_timestamps }}
+  START_TIME: ${{ inputs.start_time }}
+  END_TIME: ${{ inputs.end_time }}
+  CAMPAIGN_RULES: ${{ inputs.campaign_rules }}
+  DRIVE_FOLDER_ID: ${{ inputs.drive_folder_id }}
+  SHORT_SOURCE_MODE: ${{ inputs.short_source_mode || 'auto' }}
+  GOOGLE_DRIVE_SERVICE_ACCOUNT: ${{ secrets.GOOGLE_DRIVE_SERVICE_ACCOUNT }}
+  GOOGLE_DRIVE_API_KEY: ${{ secrets.GOOGLE_DRIVE_API_KEY }}
+  GOOGLE_DRIVE_ACCESS_TOKEN: ${{ secrets.GOOGLE_DRIVE_ACCESS_TOKEN }}
+  YOUTUBE_COOKIES: ${{ secrets.YOUTUBE_COOKIES }}
+
 jobs:
+  resolve-image:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+    outputs:
+      image: ${{ steps.check.outputs.image }}
+    steps:
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: check
+        run: |
+          IMAGE="ghcr.io/$(echo '${{ github.repository }}' | tr '[:upper:]' '[:lower:]')-clip:latest"
+          if docker pull "$IMAGE"; then
+            echo "image=$IMAGE" >> "$GITHUB_OUTPUT"
+          else
+            echo "image=" >> "$GITHUB_OUTPUT"
+            echo "Prebuilt image is not published yet; the fallback job will install tools."
+          fi
+
   clip:
+    needs: resolve-image
+    if: needs.resolve-image.outputs.image != ''
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read
-    env:
-      # AI: NVIDIA NIM first, Groq automatically if NVIDIA errors, times out,
-      # is rate-limited or returns bad JSON (llm_backend.py). Add the repo
-      # secrets NVIDIA_API_KEY and GROQ_API_KEY. Model names are optional overrides.
-      LLM_PROVIDER: nvidia-groq
-      NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      NVIDIA_MODEL: nvidia/nemotron-3-ultra-550b-a55b
-      GROQ_MODEL: openai/gpt-oss-120b
-      NVIDIA_VISION_MODEL: nvidia/nemotron-3.5-super-vl-120b-a12b
-      GROQ_VISION_MODEL: qwen/qwen3.8-27b
-      LLM_TIMEOUT: "180"
-      # Previous Groq-only settings (kept for reference; unused):
-      # LLM_BASE_URL: https://api.groq.com/openai/v1
-      # LLM_MODEL: openai/gpt-oss-120b
-      # LLM_PROVIDER: openai
-      # LLM_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      WHISPER_MODEL: base
-      WHISPER_DEVICE: cpu
-      WHISPER_COMPUTE: int8
-      TRANSCRIBE_BACKEND: whisper
-      QUALITY_GATE_MIN_HEIGHT: "0"
-      FFMPEG_THREADS: "2"
-      VIDEO_URL: ${{ inputs.video_url }}
-      NUM_CLIPS: ${{ inputs.num_clips }}
-      NOTE: ${{ inputs.note }}
-      OPENSHORTS_STYLE: ${{ inputs.style || 'default' }}
-      OPENSHORTS_LAYOUT: ${{ inputs.layout || 'auto' }}
+      packages: read
+    container:
+      image: ${{ needs.resolve-image.outputs.image }}
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pre-downloaded video
+        if: inputs.source_tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p src_in
+          gh release download "${{ inputs.source_tag }}" -R "$GITHUB_REPOSITORY" -D src_in
+          n=$(ls src_in | wc -l)
+          if [ "$n" -ge 2 ]; then
+            v=$(ls -S src_in/* | head -1); a=$(ls -S src_in/* | sed -n 2p)
+            ffmpeg -y -loglevel error -i "$v" -i "$a" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest src_in/merged.mp4
+            echo "SOURCE_FILE=src_in/merged.mp4" >> "$GITHUB_ENV"
+          else
+            echo "SOURCE_FILE=$(ls src_in/* | head -1)" >> "$GITHUB_ENV"
+          fi
+      - name: Clip
+        run: |
+          export PATH="$PWD/bin:$PATH"
+          python run_job.py
+      - name: Upload clips
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clips
+          path: |
+            artifacts/
+            server.log
+          retention-days: 7
+          if-no-files-found: warn
+
+  clip-fallback:
+    needs: resolve-image
+    if: needs.resolve-image.outputs.image == ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -79,7 +164,6 @@ jobs:
           gh release download "${{ inputs.source_tag }}" -R "$GITHUB_REPOSITORY" -D src_in
           n=$(ls src_in | wc -l)
           if [ "$n" -ge 2 ]; then
-            # Separate video + audio (phone yt-dlp without ffmpeg): merge them here.
             v=$(ls -S src_in/* | head -1); a=$(ls -S src_in/* | sed -n 2p)
             ffmpeg -y -loglevel error -i "$v" -i "$a" -map 0:v:0 -map 1:a:0 -c:v copy -c:a aac -b:a 192k -shortest src_in/merged.mp4
             echo "SOURCE_FILE=src_in/merged.mp4" >> "$GITHUB_ENV"

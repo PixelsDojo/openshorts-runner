@@ -3075,6 +3075,80 @@ def score_batch_size():
     return 3 if llm_backend.active() else 8
 
 
+def _with_campaign_rules(prompt):
+    """Append campaign rules Max passed in, so selection is not speech-only."""
+    rules = (os.environ.get("CAMPAIGN_RULES") or "").strip()
+    exclude = (os.environ.get("EXCLUDE_TIMESTAMPS") or "").strip()
+    extra = []
+    if rules:
+        extra.append("CAMPAIGN RULES (must follow):\n" + rules)
+    if exclude:
+        extra.append("EXCLUDED TIMESTAMPS (never pick these moments): " + exclude)
+    if not extra:
+        return prompt
+    return prompt + "\n\n" + "\n".join(extra)
+
+
+def _short_source_mode(duration):
+    flag = (os.environ.get("SHORT_SOURCE_MODE") or "auto").strip().lower()
+    if flag == "off":
+        return False
+    if flag == "on":
+        return True
+    try:
+        max_len = float(os.environ.get("CLIP_MAX_SECONDS") or os.environ.get("MAX_LENGTH") or 0)
+    except ValueError:
+        max_len = 0
+    if duration and duration < 45:
+        return True
+    if max_len and duration and duration <= max_len + 0.35:
+        return True
+    return False
+
+
+def _short_source_clips(duration, transcript):
+    text = ""
+    if transcript:
+        for seg in transcript.get("segments") or []:
+            text = (seg.get("text") or "").strip()
+            if text:
+                break
+    title = (text or "Campaign clip")[:100]
+    hook = (text or "Watch this")[:80]
+    return {
+        "shorts": [{
+            "start": 0.0,
+            "end": round(float(duration), 3),
+            "predicted_score": 80,
+            "video_description_for_tiktok": title,
+            "video_description_for_instagram": title,
+            "video_title_for_youtube_short": title,
+            "viral_hook_text": hook,
+            "why": "Short campaign asset kept whole.",
+        }]
+    }
+
+
+def _apply_exclude_timestamps(shorts):
+    raw = (os.environ.get("EXCLUDE_TIMESTAMPS") or "").strip()
+    if not raw or not shorts:
+        return shorts
+    try:
+        from runner.campaign import parse_exclude_timestamps, filter_excluded_clips
+        ranges = parse_exclude_timestamps(raw)
+        try:
+            min_len = float(os.environ.get("CLIP_MIN_SECONDS") or 5)
+        except ValueError:
+            min_len = 5
+        kept = filter_excluded_clips(shorts, ranges, min_len)
+        if len(kept) < len(shorts):
+            print(f"Dropped {len(shorts) - len(kept)} clip(s) that reused excluded timestamps.")
+        return kept
+    except Exception as e:
+        print(f"Could not apply exclude_timestamps ({e}); keeping selected clips.")
+        return shorts
+
+
 def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
     """Two-pass clip selection: score transcript windows, then detail the best.
 
@@ -3154,9 +3228,10 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
             return out
 
         def _score_prompt(ws):
-            return gemini_worker.SCORE_PROMPT_TEMPLATE.format(
+            prompt = gemini_worker.SCORE_PROMPT_TEMPLATE.format(
                 video_duration=video_duration, language=language,
                 windows_json=json.dumps(_payload(ws), ensure_ascii=False))
+            return _with_campaign_rules(prompt)
 
         for batch in score_batches(windows, SCORE_BATCH):
             scored.extend(_run_stage_split(
@@ -3193,11 +3268,11 @@ def get_viral_clips(transcript_result, video_duration, viewer_clips=None):
             # A split batch keeps the full clip-count band: a short list can
             # still hold the best clips, and the model returns fewer anyway.
             def build(ws):
-                return gemini_worker.DETAIL_PROMPT_TEMPLATE.format(
+                return _with_campaign_rules(gemini_worker.DETAIL_PROMPT_TEMPLATE.format(
                     video_duration=video_duration, language=language,
                     min_clips=lo, max_clips=hi,
                     min_secs=min_secs, max_secs=max_secs,
-                    windows_json=json.dumps(_payload(ws), ensure_ascii=False))
+                    windows_json=json.dumps(_payload(ws), ensure_ascii=False)))
             return build
 
         shorts = []
@@ -4029,7 +4104,10 @@ if __name__ == '__main__':
 
         # 4. Gemini Analysis (transcript-driven, or vision for silent videos)
         early_clips = (early_state or {}).get("clips") if early_state else None
-        if (transcript is not None and early_clips
+        if _short_source_mode(duration):
+            print(f"Short-source mode: keeping the {duration:.1f}s asset as one clip.")
+            clips_data = _short_source_clips(duration, transcript)
+        elif (transcript is not None and early_clips
                 and transcript is early_state["transcript"]):
             print("♻️ Using the clips Gemini picked while the video downloaded.")
             clips_data = early_clips
@@ -4037,6 +4115,9 @@ if __name__ == '__main__':
             clips_data = get_viral_clips(transcript, duration, viewer_clips=viewer_clips)
         else:
             clips_data = get_visual_clips(input_video, duration, viewer_clips=viewer_clips)
+
+        if clips_data and clips_data.get("shorts"):
+            clips_data["shorts"] = _apply_exclude_timestamps(clips_data["shorts"])
 
         if not clips_data or 'shorts' not in clips_data:
             # Deliberately fail instead of reframing the whole video: that path
